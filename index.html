@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Three color fade</title>
+<title>Strip lights</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#17181a;color:#f4f4f2;font:16px/1.5 system-ui,sans-serif}
@@ -20,6 +20,16 @@ button:disabled{opacity:.4}
 input[type=color]{display:block;width:100%;height:76px;padding:0;border:0;border-radius:10px;background:none;margin-top:4px}
 input[type=color]::-webkit-color-swatch-wrapper{padding:0}
 input[type=color]::-webkit-color-swatch{border:1px solid #666;border-radius:10px}
+[hidden]{display:none!important}
+#modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;margin-bottom:18px}
+#modes button{padding:0 6px}
+#modes button[aria-pressed=true]{background:#f4f4f2;color:#17181a}
+#colors{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px;font-size:14px}
+#note{margin:0 0 16px}
+h2{font-size:18px;margin:0 0 10px}
+.preset{display:flex;gap:8px;margin-bottom:8px}
+.preset button+button{flex:0 0 90px;font-weight:400}
+#name{flex:2;min-width:0;height:50px;border:0;border-radius:10px;background:#34363a;color:inherit;font-size:16px;padding:0 12px}
 .slide{display:grid;grid-template-columns:1fr auto;margin-bottom:16px}
 .slide input{grid-column:1/-1;width:100%;height:36px;accent-color:#f4f4f2}
 details{border-top:1px solid #3b3d41;padding:14px 0}
@@ -30,19 +40,24 @@ select{width:100%;height:48px;font-size:16px;background:#34363a;color:inherit;bo
 </style>
 </head>
 <body>
-<div id="glow"><h1>Three color fade</h1></div>
+<div id="glow"><h1>Strip lights</h1></div>
 <main>
 <p id="status" role="status">Not connected. The preview above works without a strip.</p>
 <div class="row"><button id="connect" class="main">Connect strip</button><button id="power" disabled>Turn off</button></div>
-<div class="row">
-<label>Color 1<input type="color" id="c0" value="#ff0000"></label>
-<label>Color 2<input type="color" id="c1" value="#0000ff"></label>
-<label>Color 3<input type="color" id="c2" value="#00ff40"></label>
+<div id="modes" role="group" aria-label="Effect"></div>
+<p id="note"></p>
+<div id="colorBox">
+<div id="colors"></div>
+<div class="row"><button id="add">Add color</button><button id="less">Remove last</button></div>
 </div>
-<div class="slide"><label for="fade">Fade time</label><output id="fadeOut"></output><input type="range" id="fade" min="0.5" max="30" step="0.5" value="4"></div>
-<div class="slide"><label for="hold">Hold each color</label><output id="holdOut"></output><input type="range" id="hold" min="0" max="30" step="0.5" value="1"></div>
+<div class="slide" id="fadeBox"><label for="fade">Fade time</label><output id="fadeOut"></output><input type="range" id="fade" min="0.5" max="30" step="0.5" value="4"></div>
+<div class="slide" id="holdBox"><label for="hold">Hold each color</label><output id="holdOut"></output><input type="range" id="hold" min="0" max="30" step="0.5" value="1"></div>
+<div class="slide" id="speedBox"><label for="speed">Speed</label><output id="speedOut"></output><input type="range" id="speed" min="0.25" max="2" step="0.25" value="1"></div>
 <div class="slide"><label for="bright">Brightness</label><output id="brightOut"></output><input type="range" id="bright" min="5" max="100" step="1" value="100"></div>
-<div class="row"><button id="play">Pause fade</button></div>
+<div class="row"><button id="play">Pause</button></div>
+<h2>Presets</h2>
+<div id="presets"></div>
+<div class="row"><input id="name" maxlength="30" placeholder="Name this look" aria-label="Preset name"><button id="save">Save</button></div>
 <details>
 <summary>Strip not found or not responding?</summary>
 <p>Close Lotus Lantern completely first. The strip usually accepts only one connection at a time.</p>
@@ -54,7 +69,7 @@ select{width:100%;height:48px;font-size:16px;background:#34363a;color:inherit;bo
 <script>
 {
 const $ = id => document.getElementById(id);
-const ids = ['c0','c1','c2','fade','hold','bright','style'];
+const ids = ['fade','hold','speed','bright','style'];
 const uuid = s => `0000${s}-0000-1000-8000-00805f9b34fb`;
 // Service / write-characteristic pairs used by this controller family
 const PORTS = [['fff0','fff3'],['ffe0','ffe1']];
@@ -68,27 +83,129 @@ let queue = Promise.resolve();
 const say = t => $('status').textContent = t;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-try { const s = JSON.parse(localStorage.getItem('fade3') || '{}'); ids.forEach(i => { if (s[i] != null) $(i).value = s[i]; }); } catch {}
+const MODES = {
+  fade: ['Fade', 'Blends through your colors in order.'],
+  candy: ['Candy cane', 'The whole strip swaps between red and white.'],
+  star: ['Shooting star', 'A quick burst in one of your colors, then it trails off to dark.'],
+  fire: ['Fireplace', 'A warm, uneven orange flicker.'],
+  twinkle: ['Twinkle', 'Drifts through your colors with a soft shimmer.'],
+  breathe: ['Breathing', 'Each color slowly brightens and dims in turn.']
+};
+let mode = 'fade', colors = ['#ff0000', '#0000ff', '#00ff40'];
+let presets = [
+  {name: 'Christmas', mode: 'fade', colors: ['#ff0000', '#ffffff', '#00ff00'], fade: 3, hold: 2, speed: 1, bright: 100},
+  {name: 'Candy cane', mode: 'candy', colors: ['#ff0000', '#ffffff'], fade: 3, hold: 2, speed: 1, bright: 100},
+  {name: 'Shooting star', mode: 'star', colors: ['#ffffff', '#4080ff'], fade: 3, hold: 2, speed: 1, bright: 100},
+  {name: 'Cozy fire', mode: 'fire', colors: ['#ff5000', '#ff9000'], fade: 3, hold: 2, speed: 1, bright: 70}
+];
+const LOOK = ['fade', 'hold', 'speed', 'bright'];
+const isColor = c => /^#[0-9a-f]{6}$/i.test(c);
+const look = () => ({mode, colors: [...colors], ...Object.fromEntries(LOOK.map(k => [k, +$(k).value]))});
+function apply(p) {
+  if (MODES[p.mode]) mode = p.mode;
+  if (Array.isArray(p.colors)) { const c = p.colors.filter(isColor).slice(0, 8); if (c.length > 1) colors = c; }
+  LOOK.forEach(k => { if (p[k] != null) $(k).value = p[k]; });
+  restart();
+}
+function store() {
+  try { localStorage.setItem('lights', JSON.stringify({...look(), style: $('style').value, presets})); } catch {}
+}
 function show() {
   $('fadeOut').textContent = $('fade').value + ' s';
   $('holdOut').textContent = $('hold').value + ' s';
+  $('speedOut').textContent = $('speed').value + 'x';
   $('brightOut').textContent = $('bright').value + '%';
 }
-ids.forEach(i => $(i).addEventListener('input', () => {
-  show(); sent = '';
-  try { localStorage.setItem('fade3', JSON.stringify(Object.fromEntries(ids.map(k => [k, $(k).value])))); } catch {}
-}));
-show();
-
-const rgb = i => { const n = parseInt($('c' + i).value.slice(1), 16); return [n >> 16, n >> 8 & 255, n & 255]; };
-// pos runs 0..3: whole part = current color, fraction = progress through hold then fade
-function colorNow() {
-  const fade = +$('fade').value, hold = +$('hold').value, i = Math.floor(pos) % 3;
-  let t = Math.max(0, ((pos % 1) * (fade + hold) - hold) / fade);
-  t = t * t * (3 - 2 * t);
-  const a = rgb(i), b = rgb((i + 1) % 3);
-  return a.map((v, k) => v + (b[k] - v) * t);
+function draw() {
+  show();
+  $('modes').replaceChildren(...Object.entries(MODES).map(([k, [label]]) => {
+    const b = document.createElement('button');
+    b.textContent = label; b.setAttribute('aria-pressed', k === mode);
+    b.onclick = () => { mode = k; restart(); draw(); store(); $('modes').querySelector('[aria-pressed=true]').focus(); };
+    return b;
+  }));
+  $('note').textContent = MODES[mode][1];
+  $('colorBox').hidden = mode === 'candy' || mode === 'fire';
+  $('fadeBox').hidden = $('holdBox').hidden = mode !== 'fade';
+  $('speedBox').hidden = mode === 'fade';
+  $('colors').replaceChildren(...colors.map((c, i) => {
+    const l = document.createElement('label'), e = document.createElement('input');
+    l.textContent = 'Color ' + (i + 1); e.type = 'color'; e.value = c;
+    e.oninput = () => { colors[i] = e.value; store(); };
+    l.append(e); return l;
+  }));
+  $('add').disabled = colors.length >= 8; $('less').disabled = colors.length <= 2;
+  $('presets').replaceChildren(...presets.map((p, i) => {
+    const d = document.createElement('div'), b = document.createElement('button'), x = document.createElement('button');
+    d.className = 'preset'; b.textContent = p.name; x.textContent = 'Delete'; x.setAttribute('aria-label', 'Delete ' + p.name);
+    b.onclick = () => { apply(p); draw(); store(); };
+    x.onclick = () => { presets.splice(i, 1); draw(); store(); };
+    d.append(b, x); return d;
+  }));
 }
+$('add').onclick = () => { colors.push('#ffffff'); draw(); store(); };
+$('less').onclick = () => { colors.pop(); draw(); store(); };
+$('save').onclick = () => {
+  const name = $('name').value.trim();
+  if (!name) { $('name').focus(); return; }
+  const p = {name, ...look()}, i = presets.findIndex(q => q.name === name);
+  if (i < 0) presets.push(p); else presets[i] = p;
+  $('name').value = ''; draw(); store();
+};
+ids.forEach(i => $(i).addEventListener('input', () => { show(); sent = ''; store(); }));
+
+// Effects. Each frame advances by dt seconds and returns [r,g,b].
+let st = {};
+function restart() { pos = 0; sent = ''; st = {level: 0, wait: 0.5, goal: 0.8, left: 0, pick: 0}; }
+const rgb = c => { const n = parseInt(c.slice(1), 16); return [n >> 16, n >> 8 & 255, n & 255]; };
+const mix = (a, b, t) => a.map((v, k) => v + (b[k] - v) * t);
+const smooth = t => t * t * (3 - 2 * t);
+const rand = (a, b) => a + Math.random() * (b - a);
+// Walks through a list: hold each color, then blend to the next
+function walk(list, fade, hold, dt) {
+  const n = list.length;
+  pos = (pos + dt / (fade + hold)) % n;
+  const i = Math.floor(pos) % n, t = Math.max(0, ((pos % 1) * (fade + hold) - hold) / fade);
+  return mix(rgb(list[i]), rgb(list[(i + 1) % n]), smooth(t));
+}
+// Moves st.level toward random goals
+function shimmer(low, dt, min, max) {
+  st.left -= dt;
+  if (st.left <= 0) { st.goal = rand(low, 1); st.left = rand(min, max); }
+  st.level += (st.goal - st.level) * Math.min(1, dt * 8);
+  return st.level;
+}
+const EFFECTS = {
+  fade: dt => walk(colors, +$('fade').value, +$('hold').value, dt),
+  candy: dt => walk(['#ff0000', '#ffffff'], 0.3, 1.2, dt * $('speed').value),
+  star: dt => {
+    const d = dt * $('speed').value;
+    st.wait -= d;
+    if (st.wait <= 0) { st.level = 1; st.wait = rand(2.5, 6); st.pick = Math.floor(rand(0, colors.length)); }
+    else st.level *= Math.exp(-d * 2.6);
+    return rgb(colors[st.pick % colors.length]).map(v => v * st.level);
+  },
+  fire: dt => {
+    const l = shimmer(0.35, dt * $('speed').value, 0.15, 0.5);
+    return mix([255, 45, 0], [255, 110, 10], l).map(v => v * l);
+  },
+  twinkle: dt => {
+    const d = dt * $('speed').value, l = shimmer(0.3, d, 0.25, 0.8);
+    return walk(colors, 3, 2, d).map(v => v * l);
+  },
+  breathe: dt => {
+    pos = (pos + dt * $('speed').value / 5) % colors.length;
+    return rgb(colors[Math.floor(pos)]).map(v => v * Math.sin(Math.PI * (pos % 1)) ** 2);
+  }
+};
+try {
+  const old = JSON.parse(localStorage.getItem('fade3') || 'null'), s = JSON.parse(localStorage.getItem('lights') || 'null');
+  restart();
+  if (s) { apply(s); if (Array.isArray(s.presets)) presets = s.presets.filter(p => p && p.name); }
+  else if (old) apply({...old, colors: [old.c0, old.c1, old.c2]});
+  const style = (s || old)?.style; if (style != null) $('style').value = style;
+} catch {}
+restart(); draw();
 function write(bytes) {
   const job = queue.then(async () => {
     if (!port) return;
@@ -114,7 +231,7 @@ async function open() {
   port = found; sent = ''; power = true;
   await write(STYLES[$('style').value].on);
   $('power').disabled = false; $('power').textContent = 'Turn off'; $('connect').textContent = 'Disconnect';
-  say('Connected to ' + (device.name || 'strip') + '. Keep this page open while the fade runs.');
+  say('Connected to ' + (device.name || 'strip') + '. Keep this page open while the lights run.');
   keepAwake();
 }
 function closed() {
@@ -159,14 +276,14 @@ $('power').onclick = async () => {
   $('power').textContent = power ? 'Turn off' : 'Turn on';
   try { await write(STYLES[$('style').value][power ? 'on' : 'off']); } catch (e) { say('The strip did not accept that: ' + e.message); }
 };
-$('play').onclick = () => { playing = !playing; $('play').textContent = playing ? 'Pause fade' : 'Resume fade'; };
+$('play').onclick = () => { playing = !playing; $('play').textContent = playing ? 'Pause' : 'Resume'; };
 
 (async function loop() {
+  let c = [0, 0, 0];
   for (;;) {
-    const now = performance.now(), len = (+$('fade').value + +$('hold').value) * 1000;
-    if (playing && power) pos = (pos + (now - last) / len) % 3;
+    const now = performance.now(), dt = Math.min(0.5, (now - last) / 1000);
     last = now;
-    const c = colorNow();
+    if (playing && power) c = EFFECTS[mode](dt);
     $('glow').style.background = power ? `rgb(${c.map(Math.round)})` : '#000';
     if (port && power) {
       const out = c.map(v => Math.round(v * $('bright').value / 100)), key = out.join();
